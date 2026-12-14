@@ -1,0 +1,4 @@
+[project]
+name = "dadig"
+version = "0.1.0"
+description = "dadig - crs guess for geographic coordinates, in Python"
