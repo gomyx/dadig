@@ -1,104 +1,85 @@
-# dadig
+# vocox
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+vocox finds Go replace directives that point at local directories, targets that are written as filesystem paths and carry no version.
 
-dadig - crs guess for geographic coordinates, in Python
+Keep your laptop's folder layout out of the released module.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+A `replace` pointing to `../mylib` is handy while editing two modules together, and easy to forget. Builds keep passing on the author's machine, then fail on a runner that has no sibling checkout; consumers of your module never see the directive at all, because Go applies replacements only from the main module.
 
-## Running it
+## Install
 
 ```sh
-python -m dadig sample.geo
+pipx install .
 ```
 
-From code:
+## Usage
+
+```sh
+vocox go.mod
+vocox --recursive .
+```
 
 ```python
-from main import run
+import vocox
 
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
+hits = vocox.scan("go.mod")
+for h in hits:
+    print(h.line, h.module, h.target)
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Status 0 signals that nothing local was found. Status 1 means at least one directive needs attention, and 2 covers missing or unparseable files.
 
-## Motivation
+## Options
 
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
+| Flag | Meaning |
+|------|---------|
+| `-r`, `--recursive` | Visit every `go.mod` below a directory |
+| `--allow-within-repo` | Permit paths that stay inside the repository root |
+| `--include-gowork` | Also inspect `go.work` files |
+| `--skip GLOB` | Exclude matching directories, such as fixtures |
+| `--format json` | Emit structured records instead of text |
 
-## Getting it
+## Edge cases it handles
 
-```sh
-pip install git+https://github.com/gomyx/dadig
+- Both the single-line form and the parenthesised `replace ( ... )` block are parsed.
+- Targets beginning with `./`, `../` or a filesystem root count as local; a module path followed by a version does not.
+- Commented-out directives are ignored, while a trailing comment on a live line is preserved in the output.
+- A left-hand side may name a specific version, and that version is reported with the hit.
+
+## FAQ
+
+**Our monorepo relies on relative replaces. Is every one an error?**
+Not with `--allow-within-repo`, which accepts targets that resolve inside the checkout and still rejects escapes.
+
+**Does a fork replacement get flagged?**
+No. Pointing at another module at a tagged or pseudo version is reproducible, so vocox leaves it alone.
+
+**Should `go.work` be committed at all?**
+That is a team choice. vocox merely reports local replacements in it when asked.
+
+## Limitations
+
+vocox does not run the Go toolchain, so it cannot tell whether a target directory actually builds. It reads text only and makes no attempt to check `vendor/modules.txt`. Symlinks are followed when deciding whether a path leaves the repository, which may surprise layouts built around them.
+
+It also leaves your files untouched: removing a directive, choosing a released version for the dependency and running the tidy step afterwards remain your job, ideally before the tag is created.
+
+## Example report
+
+```text
+go.mod:21  example.org/lib => ../lib
+go.mod:22  example.org/auth v1.4.0 => /home/dev/auth
+tools/go.mod:9  example.org/gen => ../../gen
+3 local replacements in 2 files
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Testing
 
-## What it catches
+`python -m pytest` exercises block syntax, quoted paths and nested modules using temporary directory trees.
 
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
+## Changelog
 
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
-
-## History
-
-- main: work in progress.
+- 0.4: `go.work` inspection.
+- 0.3: in-repository allowance.
+- 0.2: recursive walking.
