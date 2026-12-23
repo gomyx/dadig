@@ -1,104 +1,82 @@
-# dadig
+# xipof
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+xipof inspects built wheels for a missing Requires-Python header, without which pip treats a release as fit for any interpreter version.
 
-dadig - crs guess for geographic coordinates, in Python
+Check the artifact you ship, not the config you believe produced it.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+A project may declare a minimum version in one place while the backend actually reads another, and the built METADATA ends up silent. Once such a wheel is published, users on an old interpreter can receive it and discover the problem only as a syntax error at import.
 
-## Running it
-
-```sh
-python -m dadig sample.geo
-```
-
-From code:
-
-```python
-from main import run
-
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
-```
-
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
-
-## Motivation
-
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
-
-## Getting it
+## Install
 
 ```sh
-pip install git+https://github.com/gomyx/dadig
+cargo install --path . --locked
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Usage
 
-## What it catches
-
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
-
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
+```sh
+xipof dist/*.whl
+xipof --expect ">=3.9" dist/
 ```
 
-## Tests
+```rust
+let meta = xipof::read_wheel("dist/pkg-1.0-py3-none-any.whl")?;
+if meta.requires_python.is_none() {
+    eprintln!("{} has no interpreter bound", meta.name);
+}
+```
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+Exit codes: 0 means all wheels declare a range, 1 means one or more do not (or disagree with `--expect`), and 2 marks a broken archive.
 
-## Choices made
+## Options
 
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
+| Flag | Use |
+|------|-----|
+| `--expect SPEC` | Fail unless the declared specifier matches this one |
+| `--forbid-upper-bound` | Also flag ranges that cap the Python version |
+| `--consistent` | Require identical values across wheels of one release |
+| `--recurse` | Descend into subdirectories for `.whl` files |
+| `--json` | One object per wheel on standard output |
 
-## History
+## Edge cases it handles
 
-- main: work in progress.
+- METADATA is read from the top-level `*.dist-info` directory, so vendored packages inside the wheel are not confused with it.
+- Parsing stops at the first blank line, which keeps a README in the description body from posing as a header.
+- A header that is present but empty counts as missing.
+- Specifiers are compared as sets of clauses, so spacing and order do not matter.
+
+## FAQ
+
+**Does it open source distributions?**
+Wheels only. An sdist's metadata may be regenerated during the build, so it is a weaker witness.
+
+**Is anything unpacked to disk?**
+No files are extracted; the single entry needed is read from the zip in memory.
+
+**What about the `Programming Language` classifiers?**
+They are descriptive labels and installers do not use them to filter, so they cannot substitute for the header.
+
+## Limitations
+
+xipof cannot determine whether the declared floor is truthful; a wheel claiming 3.8 while using newer syntax passes. It does not query any package index. Specifiers are checked for presence and equality, not against the interpreters you actually test.
+
+## Example report
+
+```text
+dist/acme-2.1.0-py3-none-any.whl       MISSING Requires-Python
+dist/acme_cli-2.1.0-py3-none-any.whl   ok >=3.9
+dist/acme_ext-2.1.0-cp312-cp312-linux_x86_64.whl  MISSING Requires-Python
+2 of 3 wheels lack the field
+```
+
+## Testing
+
+With `cargo test`, small zip fixtures are generated at run time, covering folded headers and archives holding no dist-info at all.
+
+## Changelog
+
+- 0.2.1: empty values now fail.
+- 0.2.0: release-wide consistency mode.
+- 0.1.0: presence check.
