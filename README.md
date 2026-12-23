@@ -1,104 +1,84 @@
-# dadig
+# kulaf
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+kulaf reads GitLab CI files and reports jobs whose rules can never add them, since the first matching rule alone decides a job's fate.
 
-dadig - crs guess for geographic coordinates, in Python
+A dead job looks exactly like a healthy one in the YAML.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+`rules` stop at the first match, so an early broad clause with `when: never` can swallow everything written beneath it. No error is raised; the job simply never appears in any pipeline, and a security scan can vanish that way for months.
 
-## Running it
+## Install
 
 ```sh
-python -m dadig sample.geo
+pip install .
 ```
 
-From code:
+## Usage
+
+```sh
+kulaf .gitlab-ci.yml
+kulaf --var DEPLOY_ENV=staging,prod .gitlab-ci.yml
+```
 
 ```python
-from main import run
+from kulaf import analyze
 
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
+for job in analyze(".gitlab-ci.yml").unreachable:
+    print(job.name, job.reason)
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+You get exit code 0 if each job has some route into a pipeline, 1 if at least one has none, and 2 for YAML that will not load.
 
-## Motivation
+## Options
 
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
+| Option | What it changes |
+|--------|-----------------|
+| `--var NAME=V1,V2` | Limit a variable to the listed values |
+| `--source SRC` | Consider only the given `CI_PIPELINE_SOURCE` values |
+| `--no-workflow` | Ignore the top-level `workflow:rules` gate |
+| `--job PATTERN` | Analyse matching job names only |
+| `--explain` | Show which clause shadows each dead rule |
 
-## Getting it
+## Edge cases it handles
 
-```sh
-pip install git+https://github.com/gomyx/dadig
+- Hidden jobs, whose names begin with a dot, are templates and are never reported on their own.
+- With `extends`, a child that declares `rules` replaces the parent's list outright; arrays are not merged.
+- `!reference` tags are expanded before conditions are evaluated.
+- `workflow:rules` can exclude a pipeline type entirely, which makes jobs written for that type unreachable.
+
+## FAQ
+
+**What happens with `changes:` or `exists:` clauses?**
+kulaf assumes they might be either true or false, because it has no commit to compare against.
+
+**Why is my manual job not flagged?**
+`when: manual` still places the job in the pipeline; somebody merely has to start it.
+
+**Are included files followed?**
+Local includes are resolved from the repository root. Remote and project includes are listed as skipped.
+
+## Limitations
+
+The analysis is deliberately cautious: whenever a condition cannot be decided, the job counts as reachable. Legacy `only` and `except` keywords are not analysed. Variables set in project settings are invisible unless you describe them with `--var`, and complex regular expression comparisons are treated as unknown.
+
+Treat a clean result as the absence of provable dead ends rather than proof that every job will run, since a branch name, tag or commit message can still keep a job out of any particular pipeline.
+
+## Example report
+
+```text
+.gitlab-ci.yml: 14 jobs examined
+NEVER  nightly-audit   workflow excludes schedule pipelines
+NEVER  deploy-canary   rule 2 shadowed by rule 1 (when: never)
+2 unreachable jobs
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Testing
 
-## What it catches
+The suite runs with `pytest`. Each fixture pairs a small pipeline with the exact set of job names expected to be dead, so a change in evaluation order shows up immediately.
 
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
+## Changelog
 
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
-
-## History
-
-- main: work in progress.
+- 1.2: `!reference` expansion.
+- 1.1: added `--explain`.
+- 1.0: rule shadowing and workflow gating.
