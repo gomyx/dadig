@@ -1,104 +1,85 @@
-# dadig
+# jalaj
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+jalaj compares Terraform state files with a saved ledger of serials, flagging resources that changed while the serial did not advance.
 
-dadig - crs guess for geographic coordinates, in Python
+Catch a state snapshot whose contents moved but whose counter stayed put.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+Terraform keeps one `serial` per state file, not one per resource, so a hand edit or a clumsy restore can rewrite attributes without touching the number. Anyone who trusts the counter alone will believe two differing snapshots are identical.
 
-## Running it
-
-```sh
-python -m dadig sample.geo
-```
-
-From code:
-
-```python
-from main import run
-
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
-```
-
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
-
-## Motivation
-
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
-
-## Getting it
+## Install
 
 ```sh
-pip install git+https://github.com/gomyx/dadig
+go install ./cmd/jalaj
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Usage
 
-## What it catches
-
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
-
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
+```sh
+jalaj record prod.tfstate          # write the baseline ledger
+jalaj check prod.tfstate           # compare against it
 ```
 
-## Tests
+```go
+rep, err := jalaj.Check("prod.tfstate", ".jalaj.ledger")
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(len(rep.Drifted))
+```
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+Exit status is `0` when everything agrees, `1` when drift turns up, and `2` if a file cannot be read or parsed.
 
-## Choices made
+## Options
 
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
+| Flag | Effect |
+|------|--------|
+| `--ledger PATH` | Where baseline serials and fingerprints live |
+| `--ignore-attr NAME` | Leave a noisy attribute out of the hash (repeatable) |
+| `--allow-rollback` | Accept a serial lower than the recorded one |
+| `--module ADDR` | Restrict the comparison to one module address |
+| `--json` | Machine-readable report on standard output |
 
-## History
+## Edge cases it handles
 
-- main: work in progress.
+- Each resource expanded through `count` or `for_each` is matched on its `index_key`, so a reordered array is not reported as a change.
+- A different `lineage` means an unrelated state, which jalaj reports as such instead of listing every resource.
+- Data sources (`"mode": "data"`) are skipped, since each refresh may legitimately rewrite them.
+- Deposed objects left by `create_before_destroy` are tracked separately from the current instance.
+
+## FAQ
+
+**Does jalaj contact my cloud provider?**
+No. It only reads JSON from disk, so it cannot tell you whether real infrastructure still matches the state.
+
+**What about a remote backend?**
+Pipe the output of `terraform state pull` into a file and point jalaj at that.
+
+**Are secrets printed?**
+Attribute values are hashed for comparison and never appear in the report, only addresses and attribute names.
+
+## Limitations
+
+Only state format version 4 is understood. Encrypted state has to be decrypted first. A change made and then fully reverted between two runs leaves no trace, and the ledger is only as trustworthy as whoever is allowed to overwrite it.
+
+Provider upgrades that migrate the schema of a resource can rewrite many attributes at once, so expect a noisy report after one; record a fresh ledger once you have reviewed those lines and are satisfied that nothing else moved.
+
+## Example report
+
+```text
+prod.tfstate serial 48 (ledger 48) lineage ok
+DRIFT aws_instance.web[0]: instance_type, tags
+DRIFT module.net.aws_route.default: gateway_id
+2 drifted, 31 unchanged
+```
+
+## Testing
+
+`go test ./...` runs table tests over paired state fixtures, including a reordered `for_each` map and a lowered serial.
+
+## Changelog
+
+- 0.3.0: deposed objects get their own entries.
+- 0.2.0: added `--module` filtering.
+- 0.1.0: first cut with `record` and `check`.
