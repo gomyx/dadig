@@ -1,104 +1,85 @@
-# dadig
+# tidiw
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+tidiw lists CODEOWNERS patterns that match no tracked file, rules that can never request a review because nothing falls under them.
 
-dadig - crs guess for geographic coordinates, in Python
+Renamed a folder? Find out which owners were left pointing at air.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+Ownership rules do not move when code does, and a stale line raises no complaint. The files it used to cover silently fall to an earlier, broader pattern or to nobody, so the right team stops being asked while the file still looks reassuringly complete.
 
-## Running it
-
-```sh
-python -m dadig sample.geo
-```
-
-From code:
-
-```python
-from main import run
-
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
-```
-
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
-
-## Motivation
-
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
-
-## Getting it
+## Install
 
 ```sh
-pip install git+https://github.com/gomyx/dadig
+npm install --save-dev tidiw
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Usage
 
-## What it catches
-
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
-
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
+```sh
+npx tidiw
+npx tidiw --file .github/CODEOWNERS --shadowed
 ```
 
-## Tests
+```typescript
+import { findDeadPatterns } from "tidiw";
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+const dead = await findDeadPatterns({ root: "." });
+dead.forEach((d) => console.log(d.line, d.pattern));
+```
 
-## Choices made
+Zero means every rule covers something. One indicates at least one orphan, and two is reserved for a missing CODEOWNERS file or a failed `git` call.
 
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
+## Options
 
-## History
+| Flag | Description |
+|------|-------------|
+| `--file PATH` | Use a specific CODEOWNERS file |
+| `--shadowed` | Also list rules fully overridden by later ones |
+| `--dialect NAME` | Choose `github` or `gitlab` syntax |
+| `--allow PATTERN` | Keep a placeholder rule that is empty on purpose |
+| `--annotate` | Print findings as workflow annotations |
 
-- main: work in progress.
+## Edge cases it handles
+
+- A leading slash anchors a pattern to the repository root; without it, a name such as `build/` matches at any depth.
+- `docs/*` covers direct children only, so it is orphaned if everything moved into subfolders.
+- Under the GitHub dialect, `!` negation and `[ ]` ranges are flagged as unsupported rather than guessed at.
+- GitLab section headers like `[Database]` are recognised and not treated as paths.
+- Escaped spaces in a path stay part of the pattern.
+
+## FAQ
+
+**Which files count as existing?**
+Those returned by `git ls-files`. Build output and ignored directories therefore cannot keep a rule alive.
+
+**Are owner handles verified?**
+No, tidiw looks at the left column alone and performs no account lookups.
+
+**My pattern targets an empty directory. Why is it reported?**
+Git tracks files rather than folders, so there is nothing there to own.
+
+## Limitations
+
+A rule matching a single leftover file is considered healthy, however outdated it may be. Sparse checkouts still consult the index, but a shallow copy lacking submodules will not see paths inside them. Matching is case-sensitive.
+
+Branch protection settings decide whether an owner's approval is mandatory, and those live outside the repository, so a healthy report says nothing about whether reviews are actually enforced.
+
+## Example report
+
+```text
+.github/CODEOWNERS:8   /services/billing/   matches 0 files
+.github/CODEOWNERS:15  *.proto              matches 0 files
+.github/CODEOWNERS:22  docs/*               matches 0 files
+3 orphaned patterns out of 27
+```
+
+## Testing
+
+`npm test` builds throwaway repositories and compares tidiw's verdicts with expected line numbers for each dialect.
+
+## Changelog
+
+- 1.3.0: annotation output.
+- 1.2.0: shadowed-rule listing.
+- 1.1.0: GitLab sections.
