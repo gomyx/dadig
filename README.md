@@ -1,104 +1,84 @@
-# dadig
+# suvin
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+suvin scans Jupyter notebooks for credentials in saved cell outputs, which persist in the .ipynb JSON after the source line is gone.
 
-dadig - crs guess for geographic coordinates, in Python
+Because the leak is often in what a cell printed, not in what it says.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+Deleting `print(token)` from a cell does nothing to the output stored beside it until the cell is re-run or cleared. Diffs of notebooks are long and noisy, so a reviewer can easily scroll past a traceback that embeds a full connection string.
 
-## Running it
-
-```sh
-python -m dadig sample.geo
-```
-
-From code:
-
-```python
-from main import run
-
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
-```
-
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
-
-## Motivation
-
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
-
-## Getting it
+## Install
 
 ```sh
-pip install git+https://github.com/gomyx/dadig
+cargo install --path .
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Usage
 
-## What it catches
-
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
-
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
+```sh
+suvin analysis.ipynb
+suvin --min-entropy 4.2 notebooks/
 ```
 
-## Tests
+```rust
+let findings = suvin::scan_path("analysis.ipynb")?;
+for f in &findings {
+    println!("cell {} {}", f.cell, f.rule);
+}
+```
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+A clean run returns 0. Any finding returns 1, while malformed JSON or an unreadable path returns 2.
 
-## Choices made
+## Options
 
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
+| Flag | Purpose |
+|------|---------|
+| `--min-entropy N` | Threshold for flagging random-looking strings |
+| `--rules FILE` | Extra regular expressions, one named rule per line |
+| `--include-source` | Inspect cell source as well as outputs |
+| `--strip` | Empty the outputs of offending cells in place |
+| `--allow HASH` | Silence a known false positive by its fingerprint |
 
-## History
+## Edge cases it handles
 
-- main: work in progress.
+- Stream text stored as a list of lines is joined before matching, so a key split across entries is still seen.
+- ANSI colour codes inside `error` tracebacks are removed first.
+- Both `display_data` and `execute_result` are searched in every textual MIME type, including `text/html` tables.
+- Base64 image payloads are excluded from entropy scoring, which would otherwise light up on every plot.
+
+## FAQ
+
+**Will the matched secret show up in my CI log?**
+Only a redacted stub with a few leading characters is printed, plus the fingerprint used by `--allow`.
+
+**Is clearing outputs enough after a hit?**
+It cleans the file, not the history. Treat the credential as exposed and rotate it.
+
+**Can it read text inside a screenshot?**
+It cannot. There is no OCR, so a key visible in a rendered figure goes unnoticed.
+
+## Limitations
+
+Notebook format 4 is the target; older version 3 files are rejected. Entropy checks miss human-chosen passwords and occasionally flag hashes or UUIDs. Secrets stored in widget state or cell metadata are not examined.
+
+Notebooks that were converted to scripts or HTML fall outside its reach as well, so exported copies sitting in the same repository need a separate secret scanner before you can call the tree clean.
+
+## Example report
+
+```text
+analysis.ipynb cell 7 stream  aws-access-key  AKIA****
+analysis.ipynb cell 12 error  postgres-url    post****
+train.ipynb cell 3 display_data  entropy 4.8  9fQz****
+3 findings in 2 notebooks
+```
+
+## Testing
+
+Run `cargo test`. Fixtures under `tests/nb/` hold fabricated keys for each output type, and one check confirms that `--strip` leaves cell source byte-for-byte equal.
+
+## Changelog
+
+- 0.3: fingerprints can be allow-listed.
+- 0.2: traceback escape codes are removed before matching.
+- 0.1: stream and result outputs scanned.
