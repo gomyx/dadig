@@ -1,104 +1,86 @@
-# dadig
+# wogur
 
-dadig is a Python utility that inspects geographic coordinates for crs guess issues and returns a precise exit code.
+wogur reads plain Postgres dumps to spot sequences set below a table's largest id, a gap that makes later inserts hit duplicate keys.
 
-dadig - crs guess for geographic coordinates, in Python
+Spot the collision before the restored database takes its first write.
 
-## More docs
+## Why
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+A dump carries row data and sequence positions as separate statements, and editing, filtering or merging the file can leave them out of step. The restore itself succeeds, because explicit ids bypass the sequence, and trouble begins only when the application inserts.
 
-## Running it
+## Install
 
 ```sh
-python -m dadig sample.geo
+python -m pip install .
 ```
 
-From code:
+## Usage
+
+```sh
+wogur backup.sql
+pg_restore -f - backup.dump | wogur -
+```
 
 ```python
-from main import run
+from wogur import check_dump
 
-code = run(["--format ndjson", "sample.geo"])
-raise SystemExit(code)
+with open("backup.sql", encoding="utf-8") as fh:
+    for bad in check_dump(fh):
+        print(bad.sequence, bad.next_value, bad.max_id)
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Return code 0 reports sequences safely ahead, 1 reports a lagging one, and 2 means the input could not be understood as a SQL dump.
 
-## Motivation
+## Options
 
-Background. Distance on a sphere is not Euclidean; haversine is the usual approximation. On top of that, WGS84 and web mercator coordinates look alike but are not interchangeable.
+| Flag | Effect |
+|------|--------|
+| `--schema NAME` | Check only objects in one schema |
+| `--map SEQ=TABLE.COL` | Declare a link the dump does not express |
+| `--emit-fix` | Write corrective `setval` statements |
+| `--margin N` | Require this much headroom above the maximum |
+| `--strict` | Fail when a sequence cannot be tied to any column |
 
-## Getting it
+## Edge cases it handles
 
-```sh
-pip install git+https://github.com/gomyx/dadig
+- The third argument of `setval` matters: with `false`, the stored number itself is handed out next.
+- Rows are streamed from `COPY ... FROM stdin` blocks up to the `\.` terminator, with `\N` read as null.
+- Links come from `OWNED BY`, `nextval` defaults and identity column definitions.
+- Quoted, mixed-case identifiers keep their capitalisation.
+- Descending sequences are compared against the column minimum instead.
+
+## FAQ
+
+**Can it read a custom-format archive directly?**
+It expects SQL text, so convert with `pg_restore` as shown above.
+
+**Does it need a running server?**
+None at all. Everything is derived from the file, which is why it works on a CI machine without Postgres.
+
+**Are `INSERT`-style dumps supported?**
+Yes, though parsing them is noticeably slower than reading `COPY` blocks.
+
+## Limitations
+
+Ids produced by functions or triggers cannot be associated automatically. A data-only dump often omits ownership, leaving `--map` as the remedy. Non-integer keys such as UUIDs are irrelevant and ignored, and compressed input must be expanded beforehand.
+
+A generated fix is a suggestion to read before running: applications that reserve blocks of ids or share one sequence between several tables may deliberately keep values that look odd from the file alone.
+
+## Example report
+
+```text
+public.users_id_seq    next 1001  max(id) 1450  LAGGING
+public.orders_id_seq   next 88    max(id) 88    LAGGING
+public.tags_id_seq     next 40    max(id) 39    ok
+2 of 3 sequences will collide
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Testing
 
-## What it catches
+Run `pytest`; fixtures include both `is_called` settings, an empty table and a schema whose name needs quoting.
 
-- Degrees-minutes-seconds strings use several symbol conventions.
-- GeoJSON puts longitude before latitude, the reverse of most maps.
-- Polygons that cross the antimeridian need special handling.
-- Ring winding order matters in GeoJSON RFC 7946.
+## Changelog
 
-## Flags
-
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--limit N` | inspect at most N points |
-| `--silent` | suppress output; rely on the exit code |
-| `--fail-fast` | stop at the first finding |
-
-## Known gaps
-
-Malformed points are flagged, not repaired.
-
-## Questions
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed point by point, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-Bug reports with a tiny reproducing point get fixed first.
-
-## Notes on geographic coordinates
-
-Distance on a sphere is not Euclidean; haversine is the usual approximation. WGS84 and web mercator coordinates look alike but are not interchangeable. Degrees-minutes-seconds strings use several symbol conventions. GeoJSON puts longitude before latitude, the reverse of most maps. Polygons that cross the antimeridian need special handling. Ring winding order matters in GeoJSON RFC 7946.
-
-## Sample output
-
-```
-dadig [repair] point #1: distance on a sphere is not Euclidean; haversine is the usua
-dadig [repair] point #2: WGS84 and web mercator coordinates look alike but are not in
-dadig [note] point #3: degrees-minutes-seconds strings use several symbol conventio
-dadig [note] point #4: GeoJSON puts longitude before latitude, the reverse of most 
-dadig [pass] point #5: polygons that cross the antimeridian need special handling
-dadig [pass] point #6: ring winding order matters in GeoJSON RFC 7946
-dadig [pass] point #7: distance on a sphere is not Euclidean; haversine is the usua
-dadig [pass] point #8: WGS84 and web mercator coordinates look alike but are not in
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Output is ordered and reproducible. Findings go to stdout, diagnostics to stderr. Flags only, no config file.
-
-## History
-
-- main: work in progress.
+- 0.6: identity columns.
+- 0.5: `--emit-fix`.
+- 0.4: reads from a pipe.
